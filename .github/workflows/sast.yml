@@ -11,7 +11,7 @@ permissions: # least privileges, see https://docs.github.com/en/actions/using-wo
 
 jobs:
   call-sast-scanner:
-    uses: PowerDNS/pdns/.github/workflows/sast-reusable.yml@master
+    uses: rgacogne/pdns/.github/workflows/sast-reusable.yml@test-sast
     strategy:
       fail-fast: false
       matrix:
