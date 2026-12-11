@@ -20,6 +20,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 #include "bpf-filter.hh"
+#include "bpf-utils.hh"
 #include "iputils.hh"
 #include "dolog.hh"
 
@@ -32,148 +33,6 @@
 #include "ext/libbpf/libbpf.h"
 
 #include "misc.hh"
-
-static __u64 ptr_to_u64(const void* ptr)
-{
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast,modernize-avoid-c-style-cast)
-  return (__u64)(unsigned long)ptr;
-}
-
-/* these can be static as they are not declared in libbpf.h: */
-static int bpf_pin_map(int descriptor, const std::string& path)
-{
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.bpf_fd = descriptor;
-  attr.pathname = ptr_to_u64(path.c_str());
-  return static_cast<int>(syscall(SYS_bpf, BPF_OBJ_PIN, &attr, sizeof(attr)));
-}
-
-static int bpf_load_pinned_map(const std::string& path)
-{
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.pathname = ptr_to_u64(path.c_str());
-  return static_cast<int>(syscall(SYS_bpf, BPF_OBJ_GET, &attr, sizeof(attr)));
-}
-
-static void bpf_check_map_sizes(int descriptor, uint32_t expectedKeySize, uint32_t expectedValueSize)
-{
-  bpf_map_info info{};
-  memset(&info, 0, sizeof(info));
-
-  bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.info.bpf_fd = descriptor;
-  attr.info.info_len = sizeof(info);
-  attr.info.info = ptr_to_u64(&info);
-
-  auto err = static_cast<int>(syscall(SYS_bpf, BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr)));
-  if (err != 0) {
-    throw std::runtime_error("Error checking the size of eBPF map: " + stringerror());
-  }
-  if (attr.info.info_len != sizeof(info)) {
-    throw std::runtime_error("Error checking the size of eBPF map: invalid info size returned");
-  }
-  if (info.key_size != expectedKeySize) {
-    throw std::runtime_error("Error checking the size of eBPF map: key size mismatch (" + std::to_string(info.key_size) + " VS " + std::to_string(expectedKeySize) + ")");
-  }
-  if (info.value_size != expectedValueSize) {
-    throw std::runtime_error("Error checking the size of eBPF map: value size mismatch (" + std::to_string(info.value_size) + " VS " + std::to_string(expectedValueSize) + ")");
-  }
-}
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-static int bpf_create_map(enum bpf_map_type map_type, int key_size, int value_size,
-                          int max_entries, int map_flags)
-{
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.map_type = map_type;
-  attr.key_size = key_size;
-  attr.value_size = value_size;
-  attr.max_entries = max_entries;
-  attr.map_flags = map_flags;
-  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_CREATE, &attr, sizeof(attr)));
-}
-
-static int bpf_update_elem(int descriptor, void* key, void* value, unsigned long long flags)
-{
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.map_fd = descriptor;
-  attr.key = ptr_to_u64(key);
-  attr.value = ptr_to_u64(value);
-  attr.flags = flags;
-  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr)));
-}
-
-static int bpf_lookup_elem(int descriptor, void* key, void* value)
-{
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.map_fd = descriptor;
-  attr.key = ptr_to_u64(key);
-  attr.value = ptr_to_u64(value);
-  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_LOOKUP_ELEM, &attr, sizeof(attr)));
-}
-
-static int bpf_delete_elem(int descriptor, void* key)
-{
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.map_fd = descriptor;
-  attr.key = ptr_to_u64(key);
-  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_DELETE_ELEM, &attr, sizeof(attr)));
-}
-
-static int bpf_get_next_key(int descriptor, void* key, void* next_key)
-{
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.map_fd = descriptor;
-  attr.key = ptr_to_u64(key);
-  attr.next_key = ptr_to_u64(next_key);
-  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_GET_NEXT_KEY, &attr, sizeof(attr)));
-}
-
-static int bpf_prog_load(enum bpf_prog_type prog_type,
-                         const struct bpf_insn* insns, size_t prog_len,
-                         const char* license, int kern_version)
-{
-  std::array<char, 65535> log_buf{};
-  union bpf_attr attr{};
-  memset(&attr, 0, sizeof(attr));
-  attr.prog_type = prog_type;
-  // NOLINTNEXTLINE(modernize-avoid-c-style-cast)
-  attr.insns = ptr_to_u64((void*)insns);
-  attr.insn_cnt = static_cast<int>(prog_len / sizeof(struct bpf_insn));
-  // NOLINTNEXTLINE(modernize-avoid-c-style-cast)
-  attr.license = ptr_to_u64((void*)license);
-  attr.log_buf = ptr_to_u64(log_buf.data());
-  attr.log_size = log_buf.size();
-  attr.log_level = 1;
-  /* assign one field outside of struct init to make sure any
-   * padding is zero initialized
-   */
-  attr.kern_version = kern_version;
-
-  long res = syscall(SYS_bpf, BPF_PROG_LOAD, &attr, sizeof(attr));
-  if (res == -1) {
-    if (errno == ENOSPC) {
-      /* not enough space in the log buffer */
-      attr.log_level = 0;
-      attr.log_size = 0;
-      attr.log_buf = ptr_to_u64(nullptr);
-      res = syscall(SYS_bpf, BPF_PROG_LOAD, &attr, sizeof(attr));
-      if (res != -1) {
-        return static_cast<int>(res);
-      }
-    }
-    throw std::runtime_error("Error loading BPF program: (" + stringerror() + "):\n" + std::string(log_buf.data(), log_buf.size()));
-  }
-  return static_cast<int>(res);
-}
 
 struct KeyV6
 {
@@ -205,136 +64,131 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
 {
   if (d_config.d_type == BPFFilter::MapType::Filters) {
     /* special case, this is a map of eBPF programs */
-    d_fd = FDWrapper(bpf_create_map(BPF_MAP_TYPE_PROG_ARRAY, sizeof(uint32_t), sizeof(uint32_t), static_cast<int>(d_config.d_maxItems), 0));
-    if (d_fd.getHandle() == -1) {
-      throw std::runtime_error("Error creating a BPF program map of size " + std::to_string(d_config.d_maxItems) + ": " + stringerror());
+    auto desc = dnsdist::bpf::createMap(dnsdist::bpf::MapType::ProgArray, sizeof(uint32_t), sizeof(uint32_t), d_config.d_maxItems, false);
+    if (!desc.has_value()) {
+      throw std::runtime_error(desc.error());
+    }
+    d_fd = std::move(desc.value());
+    return;
+  }
+
+  size_t keySize = 0;
+  size_t valueSize = 0;
+  bool prealloc = true;
+  dnsdist::bpf::MapType type = dnsdist::bpf::MapType::Hash;
+  if (format == MapFormat::Legacy) {
+    switch (d_config.d_type) {
+    case MapType::IPv4:
+      keySize = sizeof(uint32_t);
+      valueSize = sizeof(uint64_t);
+      break;
+    case MapType::IPv6:
+      keySize = sizeof(KeyV6);
+      valueSize = sizeof(uint64_t);
+      break;
+    case MapType::QNames:
+      keySize = sizeof(QNameKey);
+      valueSize = sizeof(QNameValue);
+      break;
+    default:
+      throw std::runtime_error("Unsupported eBPF map type: " + std::to_string(static_cast<uint8_t>(d_config.d_type)) + " for legacy eBPF, perhaps you are trying to use an external program instead?");
     }
   }
   else {
-    int keySize = 0;
-    int valueSize = 0;
-    int flags = 0;
-    bpf_map_type type = BPF_MAP_TYPE_HASH;
-    if (format == MapFormat::Legacy) {
-      switch (d_config.d_type) {
-      case MapType::IPv4:
-        keySize = sizeof(uint32_t);
-        valueSize = sizeof(uint64_t);
-        break;
-      case MapType::IPv6:
-        keySize = sizeof(KeyV6);
-        valueSize = sizeof(uint64_t);
-        break;
-      case MapType::QNames:
-        keySize = sizeof(QNameKey);
-        valueSize = sizeof(QNameValue);
-        break;
-      default:
-        throw std::runtime_error("Unsupported eBPF map type: " + std::to_string(static_cast<uint8_t>(d_config.d_type)) + " for legacy eBPF, perhaps you are trying to use an external program instead?");
-      }
+    switch (d_config.d_type) {
+    case MapType::IPv4:
+      keySize = sizeof(uint32_t);
+      valueSize = sizeof(CounterAndActionValue);
+      break;
+    case MapType::IPv6:
+      keySize = sizeof(KeyV6);
+      valueSize = sizeof(CounterAndActionValue);
+      break;
+    case MapType::CIDR4:
+      keySize = sizeof(CIDR4);
+      valueSize = sizeof(CounterAndActionValue);
+      prealloc = false;
+      type = dnsdist::bpf::MapType::Trie;
+      break;
+    case MapType::CIDR6:
+      keySize = sizeof(CIDR6);
+      valueSize = sizeof(CounterAndActionValue);
+      prealloc = false;
+      type = dnsdist::bpf::MapType::Trie;
+      break;
+    case MapType::QNames:
+      keySize = sizeof(QNameAndQTypeKey);
+      valueSize = sizeof(CounterAndActionValue);
+      break;
+    default:
+      throw std::runtime_error("Unsupported eBPF map type: " + std::to_string(static_cast<uint8_t>(d_config.d_type)));
     }
-    else {
-      switch (d_config.d_type) {
-      case MapType::IPv4:
-        keySize = sizeof(uint32_t);
-        valueSize = sizeof(CounterAndActionValue);
-        break;
-      case MapType::IPv6:
-        keySize = sizeof(KeyV6);
-        valueSize = sizeof(CounterAndActionValue);
-        break;
-      case MapType::CIDR4:
-        keySize = sizeof(CIDR4);
-        valueSize = sizeof(CounterAndActionValue);
-        flags = BPF_F_NO_PREALLOC;
-        type = BPF_MAP_TYPE_LPM_TRIE;
-        break;
-      case MapType::CIDR6:
-        keySize = sizeof(CIDR6);
-        valueSize = sizeof(CounterAndActionValue);
-        flags = BPF_F_NO_PREALLOC;
-        type = BPF_MAP_TYPE_LPM_TRIE;
-        break;
-      case MapType::QNames:
-        keySize = sizeof(QNameAndQTypeKey);
-        valueSize = sizeof(CounterAndActionValue);
-        break;
-      default:
-        throw std::runtime_error("Unsupported eBPF map type: " + std::to_string(static_cast<uint8_t>(d_config.d_type)));
-      }
+  }
+
+  if (!d_config.d_pinnedPath.empty()) {
+    auto desc = dnsdist::bpf::createPinnedMapIfNotExists(type, d_config.d_pinnedPath, keySize, valueSize, d_config.d_maxItems, prealloc);
+    if (!desc.has_value()) {
+      throw std::runtime_error(desc.error());
     }
-
-    if (!d_config.d_pinnedPath.empty()) {
-      /* try to load */
-      d_fd = FDWrapper(bpf_load_pinned_map(d_config.d_pinnedPath));
-      if (d_fd.getHandle() != -1) {
-        /* sanity checks: key and value size */
-        bpf_check_map_sizes(d_fd.getHandle(), keySize, valueSize);
-        switch (d_config.d_type) {
-        case MapType::IPv4: {
-          uint32_t key = 0;
-          while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
-            ++d_count;
-          }
-          break;
-        }
-        case MapType::IPv6: {
-          KeyV6 key{};
-          memset(&key, 0, sizeof(key));
-          while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
-            ++d_count;
-          }
-          break;
-        }
-        case MapType::CIDR4: {
-          CIDR4 key{};
-          memset(&key, 0, sizeof(key));
-          while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
-            ++d_count;
-          }
-          break;
-        }
-        case MapType::CIDR6: {
-          CIDR6 key{};
-          memset(&key, 0, sizeof(key));
-          while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
-            ++d_count;
-          }
-          break;
-        }
-        case MapType::QNames: {
-          if (format == MapFormat::Legacy) {
-            QNameKey key{};
-            memset(&key, 0, sizeof(key));
-            while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
-              ++d_count;
-            }
-          }
-          else {
-            QNameAndQTypeKey key{};
-            memset(&key, 0, sizeof(key));
-            while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
-              ++d_count;
-            }
-          }
-          break;
-        }
-
-        default:
-          throw std::runtime_error("Unsupported eBPF map type: " + std::to_string(static_cast<uint8_t>(d_config.d_type)));
+    d_fd = std::move(desc.value());
+    switch (d_config.d_type) {
+    case MapType::IPv4: {
+      uint32_t key = 0;
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+        ++d_count;
+      }
+      break;
+    }
+    case MapType::IPv6: {
+      KeyV6 key{};
+      memset(&key, 0, sizeof(key));
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+        ++d_count;
+      }
+      break;
+    }
+    case MapType::CIDR4: {
+      CIDR4 key{};
+      memset(&key, 0, sizeof(key));
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+        ++d_count;
+      }
+      break;
+    }
+    case MapType::CIDR6: {
+      CIDR6 key{};
+      memset(&key, 0, sizeof(key));
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+        ++d_count;
+      }
+      break;
+    }
+    case MapType::QNames: {
+      if (format == MapFormat::Legacy) {
+        QNameKey key{};
+        memset(&key, 0, sizeof(key));
+        while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+          ++d_count;
         }
       }
+      else {
+        QNameAndQTypeKey key{};
+        memset(&key, 0, sizeof(key));
+        while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+          ++d_count;
+        }
+      }
+      break;
     }
 
-    if (d_fd.getHandle() == -1) {
-      d_fd = FDWrapper(bpf_create_map(type, keySize, valueSize, static_cast<int>(d_config.d_maxItems), flags));
-      if (d_fd.getHandle() == -1) {
-        throw std::runtime_error("Error creating a BPF map of size " + std::to_string(d_config.d_maxItems) + ": " + stringerror());
-      }
-
-      if (!d_config.d_pinnedPath.empty() && bpf_pin_map(d_fd.getHandle(), d_config.d_pinnedPath) != 0) {
-        throw std::runtime_error("Unable to pin map to path '" + d_config.d_pinnedPath + "': " + stringerror());
-      }
+    default:
+      throw std::runtime_error("Unsupported eBPF map type: " + std::to_string(static_cast<uint8_t>(d_config.d_type)));
+    }
+  }
+  else {
+    auto desc = dnsdist::bpf::createMap(type, keySize, valueSize, d_config.d_maxItems, prealloc, d_config.d_pinnedPath);
+    if (!desc.has_value()) {
+      throw std::runtime_error(desc.error());
     }
   }
 }
@@ -444,23 +298,25 @@ BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs,
 
     // SCARY CODE ENDS HERE
 
-    try {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-      d_mainfilter = loadProgram(main_filter,
-                                 sizeof(main_filter));
+    auto program = dnsdist::bpf::loadProgram(dnsdist::bpf::ProgramType::SocketFilter,
+                                             // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+                                             main_filter,
+                                             sizeof(main_filter));
+    if (!program.has_value()) {
+      throw std::runtime_error("Error load the main eBPF filter: " + program.error());
     }
-    catch (const std::exception& e) {
-      throw std::runtime_error("Error load the main eBPF filter: " + std::string(e.what()));
+    d_mainfilter = std::move(program.value());
+
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    program = dnsdist::bpf::loadProgram(dnsdist::bpf::ProgramType::Socketfilter,
+                                        qname_filter,
+                                        sizeof(qname_filter));
+
+    if (!program.has_value()) {
+      throw std::runtime_error("Error load the qname eBPF filter: " + program.error());
     }
 
-    try {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-      d_qnamefilter = loadProgram(qname_filter,
-                                  sizeof(qname_filter));
-    }
-    catch (const std::exception& e) {
-      throw std::runtime_error("Error load the qname eBPF filter: " + std::string(e.what()));
-    }
+    d_qnamefilter = std::move(program.value());
 
     uint32_t key = 0;
     int qnamefd = d_qnamefilter.getHandle();
