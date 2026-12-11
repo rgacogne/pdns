@@ -35,26 +35,26 @@
 
 static __u64 ptr_to_u64(const void* ptr)
 {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast)
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast,modernize-avoid-c-style-cast)
   return (__u64)(unsigned long)ptr;
 }
 
 /* these can be static as they are not declared in libbpf.h: */
 static int bpf_pin_map(int descriptor, const std::string& path)
 {
-  union bpf_attr attr;
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.bpf_fd = descriptor;
   attr.pathname = ptr_to_u64(path.c_str());
-  return syscall(SYS_bpf, BPF_OBJ_PIN, &attr, sizeof(attr));
+  return static_cast<int>(syscall(SYS_bpf, BPF_OBJ_PIN, &attr, sizeof(attr)));
 }
 
 static int bpf_load_pinned_map(const std::string& path)
 {
-  union bpf_attr attr;
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.pathname = ptr_to_u64(path.c_str());
-  return syscall(SYS_bpf, BPF_OBJ_GET, &attr, sizeof(attr));
+  return static_cast<int>(syscall(SYS_bpf, BPF_OBJ_GET, &attr, sizeof(attr)));
 }
 
 static void bpf_check_map_sizes(int descriptor, uint32_t expectedKeySize, uint32_t expectedValueSize)
@@ -68,7 +68,7 @@ static void bpf_check_map_sizes(int descriptor, uint32_t expectedKeySize, uint32
   attr.info.info_len = sizeof(info);
   attr.info.info = ptr_to_u64(&info);
 
-  int err = syscall(SYS_bpf, BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr));
+  auto err = static_cast<int>(syscall(SYS_bpf, BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr)));
   if (err != 0) {
     throw std::runtime_error("Error checking the size of eBPF map: " + stringerror());
   }
@@ -87,69 +87,71 @@ static void bpf_check_map_sizes(int descriptor, uint32_t expectedKeySize, uint32
 static int bpf_create_map(enum bpf_map_type map_type, int key_size, int value_size,
                           int max_entries, int map_flags)
 {
-  union bpf_attr attr;
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.map_type = map_type;
   attr.key_size = key_size;
   attr.value_size = value_size;
   attr.max_entries = max_entries;
   attr.map_flags = map_flags;
-  return syscall(SYS_bpf, BPF_MAP_CREATE, &attr, sizeof(attr));
+  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_CREATE, &attr, sizeof(attr)));
 }
 
 static int bpf_update_elem(int descriptor, void* key, void* value, unsigned long long flags)
 {
-  union bpf_attr attr;
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.map_fd = descriptor;
   attr.key = ptr_to_u64(key);
   attr.value = ptr_to_u64(value);
   attr.flags = flags;
-  return syscall(SYS_bpf, BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr));
+  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr)));
 }
 
 static int bpf_lookup_elem(int descriptor, void* key, void* value)
 {
-  union bpf_attr attr;
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.map_fd = descriptor;
   attr.key = ptr_to_u64(key);
   attr.value = ptr_to_u64(value);
-  return syscall(SYS_bpf, BPF_MAP_LOOKUP_ELEM, &attr, sizeof(attr));
+  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_LOOKUP_ELEM, &attr, sizeof(attr)));
 }
 
 static int bpf_delete_elem(int descriptor, void* key)
 {
-  union bpf_attr attr;
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.map_fd = descriptor;
   attr.key = ptr_to_u64(key);
-  return syscall(SYS_bpf, BPF_MAP_DELETE_ELEM, &attr, sizeof(attr));
+  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_DELETE_ELEM, &attr, sizeof(attr)));
 }
 
 static int bpf_get_next_key(int descriptor, void* key, void* next_key)
 {
-  union bpf_attr attr;
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.map_fd = descriptor;
   attr.key = ptr_to_u64(key);
   attr.next_key = ptr_to_u64(next_key);
-  return syscall(SYS_bpf, BPF_MAP_GET_NEXT_KEY, &attr, sizeof(attr));
+  return static_cast<int>(syscall(SYS_bpf, BPF_MAP_GET_NEXT_KEY, &attr, sizeof(attr)));
 }
 
 static int bpf_prog_load(enum bpf_prog_type prog_type,
                          const struct bpf_insn* insns, size_t prog_len,
                          const char* license, int kern_version)
 {
-  char log_buf[65535];
-  union bpf_attr attr;
+  std::array<char, 65535> log_buf{};
+  union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
   attr.prog_type = prog_type;
+  // NOLINTNEXTLINE(modernize-avoid-c-style-cast)
   attr.insns = ptr_to_u64((void*)insns);
   attr.insn_cnt = static_cast<int>(prog_len / sizeof(struct bpf_insn));
+  // NOLINTNEXTLINE(modernize-avoid-c-style-cast)
   attr.license = ptr_to_u64((void*)license);
-  attr.log_buf = ptr_to_u64(log_buf);
-  attr.log_size = sizeof(log_buf);
+  attr.log_buf = ptr_to_u64(log_buf.data());
+  attr.log_size = log_buf.size();
   attr.log_level = 1;
   /* assign one field outside of struct init to make sure any
    * padding is zero initialized
@@ -165,26 +167,29 @@ static int bpf_prog_load(enum bpf_prog_type prog_type,
       attr.log_buf = ptr_to_u64(nullptr);
       res = syscall(SYS_bpf, BPF_PROG_LOAD, &attr, sizeof(attr));
       if (res != -1) {
-        return res;
+        return static_cast<int>(res);
       }
     }
-    throw std::runtime_error("Error loading BPF program: (" + stringerror() + "):\n" + std::string(log_buf));
+    throw std::runtime_error("Error loading BPF program: (" + stringerror() + "):\n" + std::string(log_buf.data(), log_buf.size()));
   }
-  return res;
+  return static_cast<int>(res);
 }
 
 struct KeyV6
 {
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
   uint8_t src[16];
 };
 
 struct QNameKey
 {
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
   uint8_t qname[255];
 };
 
 struct QNameAndQTypeKey
 {
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
   uint8_t qname[255];
   uint16_t qtype;
 };
@@ -200,7 +205,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
 {
   if (d_config.d_type == BPFFilter::MapType::Filters) {
     /* special case, this is a map of eBPF programs */
-    d_fd = FDWrapper(bpf_create_map(BPF_MAP_TYPE_PROG_ARRAY, sizeof(uint32_t), sizeof(uint32_t), d_config.d_maxItems, 0));
+    d_fd = FDWrapper(bpf_create_map(BPF_MAP_TYPE_PROG_ARRAY, sizeof(uint32_t), sizeof(uint32_t), static_cast<int>(d_config.d_maxItems), 0));
     if (d_fd.getHandle() == -1) {
       throw std::runtime_error("Error creating a BPF program map of size " + std::to_string(d_config.d_maxItems) + ": " + stringerror());
     }
@@ -274,7 +279,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
           break;
         }
         case MapType::IPv6: {
-          KeyV6 key;
+          KeyV6 key{};
           memset(&key, 0, sizeof(key));
           while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
             ++d_count;
@@ -282,7 +287,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
           break;
         }
         case MapType::CIDR4: {
-          CIDR4 key;
+          CIDR4 key{};
           memset(&key, 0, sizeof(key));
           while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
             ++d_count;
@@ -290,7 +295,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
           break;
         }
         case MapType::CIDR6: {
-          CIDR6 key;
+          CIDR6 key{};
           memset(&key, 0, sizeof(key));
           while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
             ++d_count;
@@ -299,14 +304,14 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
         }
         case MapType::QNames: {
           if (format == MapFormat::Legacy) {
-            QNameKey key;
+            QNameKey key{};
             memset(&key, 0, sizeof(key));
             while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
               ++d_count;
             }
           }
           else {
-            QNameAndQTypeKey key;
+            QNameAndQTypeKey key{};
             memset(&key, 0, sizeof(key));
             while (bpf_get_next_key(d_fd.getHandle(), &key, &key) == 0) {
               ++d_count;
@@ -327,10 +332,8 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
         throw std::runtime_error("Error creating a BPF map of size " + std::to_string(d_config.d_maxItems) + ": " + stringerror());
       }
 
-      if (!d_config.d_pinnedPath.empty()) {
-        if (bpf_pin_map(d_fd.getHandle(), d_config.d_pinnedPath) != 0) {
-          throw std::runtime_error("Unable to pin map to path '" + d_config.d_pinnedPath + "': " + stringerror());
-        }
+      if (!d_config.d_pinnedPath.empty() && bpf_pin_map(d_fd.getHandle(), d_config.d_pinnedPath) != 0) {
+        throw std::runtime_error("Unable to pin map to path '" + d_config.d_pinnedPath + "': " + stringerror());
       }
     }
   }
@@ -361,7 +364,7 @@ BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs,
     throw std::runtime_error("Unable to get memory lock limit: " + stringerror());
   }
 
-  const rlim_t new_limit_size = 1024 * 1024;
+  const rlim_t new_limit_size = 1024UL * 1024UL;
 
   /* Check if the current soft memlock limit is at least the limit */
   if (old_limit.rlim_cur < new_limit_size) {
@@ -395,6 +398,7 @@ BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs,
     filters.d_type = BPFFilter::MapType::Filters;
     maps->d_filters = BPFFilter::Map(std::move(filters), d_mapFormat);
 
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
     const struct bpf_insn main_filter[] = {
 #include "bpf-filter.main.ebpf"
     };
@@ -435,12 +439,13 @@ BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs,
       }
       auto data = static_cast<__u64>(maps->d_qnames.d_fd.getHandle());
       qname_filter[pos].imm = static_cast<__s32>(data); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-      qname_filter[pos + 1].imm = static_cast<__s32>(data >> 32); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
+      qname_filter[pos + 1].imm = static_cast<__s32>(data >> 32U); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
     // SCARY CODE ENDS HERE
 
     try {
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
       d_mainfilter = loadProgram(main_filter,
                                  sizeof(main_filter));
     }
@@ -449,6 +454,7 @@ BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs,
     }
 
     try {
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
       d_qnamefilter = loadProgram(qname_filter,
                                   sizeof(qname_filter));
     }
@@ -511,10 +517,11 @@ void BPFFilter::block(const ComboAddress& addr, BPFFilter::MatchAction action)
     }
   }
   else if (addr.isIPv6()) {
-    uint8_t key[16];
+    std::array<uint8_t, 16> key{};
     static_assert(sizeof(addr.sin6.sin6_addr.s6_addr) == sizeof(key), "POSIX mandates s6_addr to be an array of 16 uint8_t");
     for (size_t idx = 0; idx < sizeof(key); idx++) {
-      key[idx] = addr.sin6.sin6_addr.s6_addr[idx];
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
+      key.at(idx) = addr.sin6.sin6_addr.s6_addr[idx];
     }
 
     auto maps = d_maps.lock();
@@ -528,7 +535,7 @@ void BPFFilter::block(const ComboAddress& addr, BPFFilter::MatchAction action)
       throw std::runtime_error("Trying to block an already blocked address: " + addr.toString());
     }
 
-    res = bpf_update_elem(map.d_fd.getHandle(), key, &value, BPF_NOEXIST);
+    res = bpf_update_elem(map.d_fd.getHandle(), &key, &value, BPF_NOEXIST);
     if (res == 0) {
       map.d_count++;
     }
@@ -552,15 +559,16 @@ void BPFFilter::unblock(const ComboAddress& addr)
     }
   }
   else if (addr.isIPv6()) {
-    uint8_t key[16];
+    std::array<uint8_t, 16> key{};
     static_assert(sizeof(addr.sin6.sin6_addr.s6_addr) == sizeof(key), "POSIX mandates s6_addr to be an array of 16 uint8_t");
     for (size_t idx = 0; idx < sizeof(key); idx++) {
-      key[idx] = addr.sin6.sin6_addr.s6_addr[idx];
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
+      key.at(idx) = addr.sin6.sin6_addr.s6_addr[idx];
     }
 
     auto maps = d_maps.lock();
     auto& map = maps->d_v6;
-    res = bpf_delete_elem(map.d_fd.getHandle(), key);
+    res = bpf_delete_elem(map.d_fd.getHandle(), &key);
     if (res == 0) {
       --map.d_count;
     }
@@ -699,14 +707,14 @@ void BPFFilter::block(const DNSName& qname, BPFFilter::MatchAction action, uint1
     value = &qvalue;
   }
 
-  QNameAndQTypeKey key;
+  QNameAndQTypeKey key{};
   memset(&key, 0, sizeof(key));
 
   std::string keyStr = qname.toDNSStringLC();
   if (keyStr.size() > sizeof(key.qname)) {
     throw std::runtime_error("Invalid QName to block " + qname.toLogString());
   }
-  memcpy(key.qname, keyStr.c_str(), keyStr.size());
+  memcpy(&key.qname, keyStr.c_str(), keyStr.size());
   key.qtype = qtype;
 
   {
@@ -740,7 +748,7 @@ void BPFFilter::unblock(const DNSName& qname, uint16_t qtype)
   if (keyStr.size() > sizeof(key.qname)) {
     throw std::runtime_error("Invalid QName to block " + qname.toLogString());
   }
-  memcpy(key.qname, keyStr.c_str(), keyStr.size());
+  memcpy(&key.qname, keyStr.c_str(), keyStr.size());
   key.qtype = qtype;
 
   {
@@ -924,10 +932,11 @@ uint64_t BPFFilter::getHits(const ComboAddress& requestor)
     }
   }
   else if (requestor.isIPv6()) {
-    uint8_t key[16];
+    std::array<uint8_t,16> key{};
     static_assert(sizeof(requestor.sin6.sin6_addr.s6_addr) == sizeof(key), "POSIX mandates s6_addr to be an array of 16 uint8_t");
     for (size_t idx = 0; idx < sizeof(key); idx++) {
-      key[idx] = requestor.sin6.sin6_addr.s6_addr[idx];
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
+      key.at(idx) = requestor.sin6.sin6_addr.s6_addr[idx];
     }
 
     auto maps = d_maps.lock();
