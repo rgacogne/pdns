@@ -26,7 +26,6 @@
 #include "misc.hh"
 
 #if defined(HAVE_BPF)
-
 namespace dnsdist::bpf
 {
 enum class MapType : uint8_t
@@ -41,7 +40,7 @@ enum class MapType : uint8_t
 pdns::expected<FDWrapper, std::string> createMap(MapType type, size_t keySize, size_t valueSize, size_t maxEntries, bool prealloc, std::optional<std::string> path = std::nullopt);
 pdns::expected<FDWrapper, std::string> createPinnedMapIfNotExists(MapType type, const std::string& path, size_t keySize, size_t valueSize, size_t maxEntries, bool prealloc);
 
-bool getNextMapKey(const FDWrapper& desc, const void* key, void* nextKey);
+[[nodiscard]] bool getNextMapKey(const FDWrapper& desc, const void* key, void* nextKey);
 
 enum class MapUpdateOptions : uint8_t
 {
@@ -50,7 +49,8 @@ enum class MapUpdateOptions : uint8_t
   CreateOrUpdate, // BPF_ANY
 };
 
-bool updateMapEntry(const FDWrapper& desc, const void* key, const void* value, MapUpdateOptions options);
+[[nodiscard]] pdns::expected<bool, std::string> updateMapEntry(const FDWrapper& desc, const void* key, const void* value, MapUpdateOptions options);
+[[nodiscard]] pdns::expected<bool, std::string> lookupMapEntry(const FDWrapper& desc, const void* key, void* value);
 
 enum class ProgramType : uint8_t
 {
@@ -58,9 +58,6 @@ enum class ProgramType : uint8_t
   XDP,
 };
 
-using BPFProgramContent = const struct bpf_insn*;
-
-pdns::expected<FDWrapper, std::string> loadProgram(ProgramType type, BPFProgramContent content, size_t contentSize);
-
+pdns::expected<FDWrapper, std::string> loadProgram(ProgramType type, const void* content, size_t contentSize);
 }
 #endif /* HAVE_BPF */

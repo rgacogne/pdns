@@ -25,7 +25,7 @@
 #include <sys/syscall.h>
 #include <linux/bpf.h>
 
-#include "ext/libbpf/libbpf.h"
+//#include "ext/libbpf/libbpf.h"
 
 namespace dnsdist::bpf
 {
@@ -93,7 +93,7 @@ static int bpf_create_map(enum bpf_map_type map_type, int key_size, int value_si
   return static_cast<int>(syscall(SYS_bpf, BPF_MAP_CREATE, &attr, sizeof(attr)));
 }
 
-static int bpf_update_elem(int descriptor, void* key, void* value, unsigned long long flags)
+static int bpf_update_elem(int descriptor, const void* key, const void* value, unsigned long long flags)
 {
   union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
@@ -104,7 +104,7 @@ static int bpf_update_elem(int descriptor, void* key, void* value, unsigned long
   return static_cast<int>(syscall(SYS_bpf, BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr)));
 }
 
-static int bpf_lookup_elem(int descriptor, void* key, void* value)
+static int bpf_lookup_elem(int descriptor, const void* key, void* value)
 {
   union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
@@ -114,7 +114,7 @@ static int bpf_lookup_elem(int descriptor, void* key, void* value)
   return static_cast<int>(syscall(SYS_bpf, BPF_MAP_LOOKUP_ELEM, &attr, sizeof(attr)));
 }
 
-static int bpf_delete_elem(int descriptor, void* key)
+static int bpf_delete_elem(int descriptor, const void* key)
 {
   union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
@@ -123,7 +123,7 @@ static int bpf_delete_elem(int descriptor, void* key)
   return static_cast<int>(syscall(SYS_bpf, BPF_MAP_DELETE_ELEM, &attr, sizeof(attr)));
 }
 
-static int bpf_get_next_key(int descriptor, void* key, void* next_key)
+static int bpf_get_next_key(int descriptor, const void* key, void* next_key)
 {
   union bpf_attr attr{};
   memset(&attr, 0, sizeof(attr));
@@ -224,7 +224,44 @@ bool getNextMapKey(const FDWrapper& desc, const void* key, void* nextKey)
   return bpf_get_next_key(desc.getHandle(), key, nextKey) == 0;
 }
 
-//bool updateMapEntry(const FDWrapper& desc, const void* key, const void* value, MapUpdateOptions options);
+[[nodiscard]] static pdns::expected<uint64_t, std::string> convertMapUpdateOptions(MapUpdateOptions options)
+{
+  switch (options) {
+  case MapUpdateOptions::CreateOnly:
+    return BPF_NOEXIST;
+  case MapUpdateOptions::UpdateOnly:
+    return BPF_EXIST;
+  case MapUpdateOptions::CreateOrUpdate:
+    return BPF_ANY;
+  }
+  return pdns::unexpected<std::string>("Unsupported BPF update map option: " + std::to_string(static_cast<int>(options)));
+}
+
+[[nodiscard]] pdns::expected<bool, std::string> updateMapEntry(const FDWrapper& desc, const void* key, const void* value, MapUpdateOptions options)
+{
+  auto updateOpt = convertMapUpdateOptions(options);
+  if (!updateOpt.has_value()) {
+    return pdns::unexpected<std::string>(updateOpt.error());
+  }
+  auto res = bpf_update_elem(desc.getHandle(), key, value, updateOpt.value());
+  if (res != 0) {
+    return pdns::unexpected<std::string>(stringerror());
+  }
+  return true;
+}
+
+[[nodiscard]] pdns::expected<bool, std::string> lookupMapEntry(const FDWrapper& desc, const void* key, void* value)
+{
+  auto res = bpf_lookup_elem(desc.getHandle(), key, value);
+  if (res == -1) {
+    auto savederrno = errno;
+    if (errno == ENOENT) {
+      return false;
+    }
+    return pdns::unexpected<std::string>(stringerror(savederrno));
+  }
+  return true;
+}
 
 [[nodiscard]] static pdns::expected<bpf_prog_type, std::string> convertProgType(ProgramType type)
 {
@@ -237,7 +274,7 @@ bool getNextMapKey(const FDWrapper& desc, const void* key, void* nextKey)
   return pdns::unexpected<std::string>("Unsupported BPF program type: " + std::to_string(static_cast<int>(type)));
 }
 
-pdns::expected<FDWrapper, std::string> loadProgram(ProgramType type, const BPFProgramContent content, size_t contentSize)
+pdns::expected<FDWrapper, std::string> loadProgram(ProgramType type, const void* content, size_t contentSize)
 {
   auto programType = convertProgType(type);
   if (!programType.has_value()) {

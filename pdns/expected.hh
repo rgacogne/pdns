@@ -62,7 +62,7 @@ public:
   {
     return std::get<T>(*this);
   }
-  T&& value()
+  T& value()
   {
     return std::get<T>(*this);
   }

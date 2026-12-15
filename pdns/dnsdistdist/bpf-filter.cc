@@ -193,19 +193,6 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
   }
 }
 
-static FDWrapper loadProgram(const struct bpf_insn* filter, size_t filterSize)
-{
-  auto descriptor = FDWrapper(bpf_prog_load(BPF_PROG_TYPE_SOCKET_FILTER,
-                                            filter,
-                                            filterSize,
-                                            "GPL",
-                                            0));
-  if (descriptor.getHandle() == -1) {
-    throw std::runtime_error("error loading BPF filter: " + stringerror());
-  }
-  return descriptor;
-}
-
 BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs, BPFFilter::MapFormat format, bool external) :
   d_mapFormat(format), d_external(external)
 {
@@ -308,7 +295,7 @@ BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs,
     d_mainfilter = std::move(program.value());
 
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-    program = dnsdist::bpf::loadProgram(dnsdist::bpf::ProgramType::Socketfilter,
+    program = dnsdist::bpf::loadProgram(dnsdist::bpf::ProgramType::SocketFilter,
                                         qname_filter,
                                         sizeof(qname_filter));
 
@@ -320,9 +307,9 @@ BPFFilter::BPFFilter(std::unordered_map<std::string, MapConfiguration>& configs,
 
     uint32_t key = 0;
     int qnamefd = d_qnamefilter.getHandle();
-    int res = bpf_update_elem(maps->d_filters.d_fd.getHandle(), &key, &qnamefd, BPF_ANY);
-    if (res != 0) {
-      throw std::runtime_error("Error updating BPF filters map: " + stringerror());
+    auto res = dnsdist::bpf::updateMapEntry(maps->d_filters.d_fd, &key, &qnamefd, dnsdist::bpf::MapUpdateOptions::CreateOrUpdate);
+    if (!res.has_value()) {
+      throw std::runtime_error("Error updating BPF filters map: " + res.error());
     }
   }
 }
@@ -353,7 +340,6 @@ void BPFFilter::block(const ComboAddress& addr, BPFFilter::MatchAction action)
   value.counter = 0;
   value.action = action;
 
-  int res = 0;
   if (addr.isIPv4()) {
     uint32_t key = htonl(addr.sin4.sin_addr.s_addr);
     auto maps = d_maps.lock();
@@ -362,14 +348,20 @@ void BPFFilter::block(const ComboAddress& addr, BPFFilter::MatchAction action)
       throw std::runtime_error("Table full when trying to block " + addr.toString());
     }
 
-    res = bpf_lookup_elem(map.d_fd.getHandle(), &key, &value);
-    if (res != -1) {
+    auto got = dnsdist::bpf::lookupMapEntry(map.d_fd, &key, &value);
+    if (!got.has_value()) {
+      throw std::runtime_error("Error trying to lookup " + addr.toString() + " to block it: " + got.error());
+    }
+    if (got.value()) {
       throw std::runtime_error("Trying to block an already blocked address: " + addr.toString());
     }
 
-    res = bpf_update_elem(map.d_fd.getHandle(), &key, &value, BPF_NOEXIST);
-    if (res == 0) {
+    auto res = dnsdist::bpf::updateMapEntry(map.d_fd, &key, &value, dnsdist::bpf::MapUpdateOptions::CreateOnly);
+    if (res.has_value()) {
       ++map.d_count;
+    }
+    else {
+      throw std::runtime_error("Error adding blocked address " + addr.toString() + ": " + res.error());
     }
   }
   else if (addr.isIPv6()) {
@@ -386,19 +378,21 @@ void BPFFilter::block(const ComboAddress& addr, BPFFilter::MatchAction action)
       throw std::runtime_error("Table full when trying to block " + addr.toString());
     }
 
-    res = bpf_lookup_elem(map.d_fd.getHandle(), &key, &value);
-    if (res != -1) {
+    auto got = dnsdist::bpf::lookupMapEntry(map.d_fd, &key, &value);
+    if (!got.has_value()) {
+      throw std::runtime_error("Error trying to lookup " + addr.toString() + " to block it: " + got.error());
+    }
+    if (got.value()) {
       throw std::runtime_error("Trying to block an already blocked address: " + addr.toString());
     }
 
-    res = bpf_update_elem(map.d_fd.getHandle(), &key, &value, BPF_NOEXIST);
-    if (res == 0) {
-      map.d_count++;
+    auto res = dnsdist::bpf::updateMapEntry(map.d_fd, &key, &value, dnsdist::bpf::MapUpdateOptions::CreateOnly);
+    if (res.has_value()) {
+      ++map.d_count;
     }
-  }
-
-  if (res != 0) {
-    throw std::runtime_error("Error adding blocked address " + addr.toString() + ": " + stringerror());
+    else {
+      throw std::runtime_error("Error adding blocked address " + addr.toString() + ": " + res.error());
+    }
   }
 }
 
