@@ -64,7 +64,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
 {
   if (d_config.d_type == BPFFilter::MapType::Filters) {
     /* special case, this is a map of eBPF programs */
-    auto desc = dnsdist::bpf::createMap(dnsdist::bpf::MapType::ProgArray, sizeof(uint32_t), sizeof(uint32_t), d_config.d_maxItems, false);
+    auto desc = dnsdist::bpf::createMap(dnsdist::bpf::MapType::ProgArray, sizeof(uint32_t), sizeof(uint32_t), d_config.d_maxItems);
     if (!desc.has_value()) {
       throw std::runtime_error(desc.error());
     }
@@ -134,7 +134,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
     switch (d_config.d_type) {
     case MapType::IPv4: {
       uint32_t key = 0;
-      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key)) {
         ++d_count;
       }
       break;
@@ -142,7 +142,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
     case MapType::IPv6: {
       KeyV6 key{};
       memset(&key, 0, sizeof(key));
-      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key)) {
         ++d_count;
       }
       break;
@@ -150,7 +150,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
     case MapType::CIDR4: {
       CIDR4 key{};
       memset(&key, 0, sizeof(key));
-      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key)) {
         ++d_count;
       }
       break;
@@ -158,7 +158,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
     case MapType::CIDR6: {
       CIDR6 key{};
       memset(&key, 0, sizeof(key));
-      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+      while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key)) {
         ++d_count;
       }
       break;
@@ -167,14 +167,14 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
       if (format == MapFormat::Legacy) {
         QNameKey key{};
         memset(&key, 0, sizeof(key));
-        while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+        while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key)) {
           ++d_count;
         }
       }
       else {
         QNameAndQTypeKey key{};
         memset(&key, 0, sizeof(key));
-        while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key) == 0) {
+        while (dnsdist::bpf::getNextMapKey(d_fd, &key, &key)) {
           ++d_count;
         }
       }
@@ -190,6 +190,7 @@ BPFFilter::Map::Map(BPFFilter::MapConfiguration config, BPFFilter::MapFormat for
     if (!desc.has_value()) {
       throw std::runtime_error(desc.error());
     }
+    d_fd = std::move(desc.value());
   }
 }
 
@@ -334,209 +335,161 @@ void BPFFilter::removeSocket(int sock)
   }
 }
 
+
+static bool fillMapKey(const ComboAddress& addr, uint32_t& v4key, std::array<uint8_t, 16>& v6key, const void** key)
+{
+  static_assert(sizeof(addr.sin6.sin6_addr.s6_addr) == v6key.size(), "POSIX mandates s6_addr to be an array of 16 uint8_t");
+  if (addr.isIPv4()) {
+    v4key = htonl(addr.sin4.sin_addr.s_addr);
+    *key = &v4key;
+  }
+  else if (addr.isIPv6()) {
+    for (size_t idx = 0; idx < v6key.size(); idx++) {
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
+      v6key.at(idx) = addr.sin6.sin6_addr.s6_addr[idx];
+    }
+    *key = &v6key;
+  }
+  else {
+    return false;
+  }
+  return true;
+}
+
 void BPFFilter::block(const ComboAddress& addr, BPFFilter::MatchAction action)
 {
   CounterAndActionValue value;
   value.counter = 0;
   value.action = action;
 
-  if (addr.isIPv4()) {
-    uint32_t key = htonl(addr.sin4.sin_addr.s_addr);
-    auto maps = d_maps.lock();
-    auto& map = maps->d_v4;
-    if (map.d_count >= map.d_config.d_maxItems) {
-      throw std::runtime_error("Table full when trying to block " + addr.toString());
-    }
-
-    auto got = dnsdist::bpf::lookupMapEntry(map.d_fd, &key, &value);
-    if (!got.has_value()) {
-      throw std::runtime_error("Error trying to lookup " + addr.toString() + " to block it: " + got.error());
-    }
-    if (got.value()) {
-      throw std::runtime_error("Trying to block an already blocked address: " + addr.toString());
-    }
-
-    auto res = dnsdist::bpf::updateMapEntry(map.d_fd, &key, &value, dnsdist::bpf::MapUpdateOptions::CreateOnly);
-    if (res.has_value()) {
-      ++map.d_count;
-    }
-    else {
-      throw std::runtime_error("Error adding blocked address " + addr.toString() + ": " + res.error());
-    }
+  const void* key = nullptr;
+  uint32_t v4key{};
+  std::array<uint8_t, 16> v6key{};
+  if (!fillMapKey(addr, v4key, v6key, &key)) {
+    throw std::runtime_error("Trying to add a BPF block for an unsupported address family");
   }
-  else if (addr.isIPv6()) {
-    std::array<uint8_t, 16> key{};
-    static_assert(sizeof(addr.sin6.sin6_addr.s6_addr) == sizeof(key), "POSIX mandates s6_addr to be an array of 16 uint8_t");
-    for (size_t idx = 0; idx < sizeof(key); idx++) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
-      key.at(idx) = addr.sin6.sin6_addr.s6_addr[idx];
-    }
 
-    auto maps = d_maps.lock();
-    auto& map = maps->d_v6;
-    if (map.d_count >= map.d_config.d_maxItems) {
-      throw std::runtime_error("Table full when trying to block " + addr.toString());
-    }
+  auto maps = d_maps.lock();
+  auto& map = addr.isIPv4() ? maps->d_v4 : maps->d_v6;
+  if (map.d_count >= map.d_config.d_maxItems) {
+    throw std::runtime_error("Table full when trying to block " + addr.toString());
+  }
 
-    auto got = dnsdist::bpf::lookupMapEntry(map.d_fd, &key, &value);
-    if (!got.has_value()) {
-      throw std::runtime_error("Error trying to lookup " + addr.toString() + " to block it: " + got.error());
-    }
-    if (got.value()) {
-      throw std::runtime_error("Trying to block an already blocked address: " + addr.toString());
-    }
+  auto got = dnsdist::bpf::lookupMapEntry(map.d_fd, key, &value);
+  if (!got.has_value()) {
+    throw std::runtime_error("Error trying to lookup " + addr.toString() + " to block it: " + got.error());
+  }
+  if (got.value()) {
+    throw std::runtime_error("Trying to block an already blocked address: " + addr.toString());
+  }
 
-    auto res = dnsdist::bpf::updateMapEntry(map.d_fd, &key, &value, dnsdist::bpf::MapUpdateOptions::CreateOnly);
-    if (res.has_value()) {
-      ++map.d_count;
-    }
-    else {
-      throw std::runtime_error("Error adding blocked address " + addr.toString() + ": " + res.error());
-    }
+  auto res = dnsdist::bpf::updateMapEntry(map.d_fd, key, &value, dnsdist::bpf::MapUpdateOptions::CreateOnly);
+  if (res.has_value()) {
+    ++map.d_count;
+  }
+  else {
+    throw std::runtime_error("Error adding blocked address " + addr.toString() + ": " + res.error());
   }
 }
 
 void BPFFilter::unblock(const ComboAddress& addr)
 {
-  int res = 0;
-  if (addr.isIPv4()) {
-    uint32_t key = htonl(addr.sin4.sin_addr.s_addr);
-    auto maps = d_maps.lock();
-    auto& map = maps->d_v4;
-    res = bpf_delete_elem(map.d_fd.getHandle(), &key);
-    if (res == 0) {
+  const void* key = nullptr;
+  uint32_t v4key{};
+  std::array<uint8_t, 16> v6key{};
+  if (!fillMapKey(addr, v4key, v6key, &key)) {
+    throw std::runtime_error("Trying to remove a BPF block for an unsupported address family");
+  }
+
+  auto maps = d_maps.lock();
+  auto& map = addr.isIPv4() ? maps->d_v4 : maps->d_v6;
+  auto res = dnsdist::bpf::deleteMapEntry(map.d_fd, key);
+  if (res.has_value()) {
+    if (res.value()) {
       --map.d_count;
     }
   }
-  else if (addr.isIPv6()) {
-    std::array<uint8_t, 16> key{};
-    static_assert(sizeof(addr.sin6.sin6_addr.s6_addr) == sizeof(key), "POSIX mandates s6_addr to be an array of 16 uint8_t");
-    for (size_t idx = 0; idx < sizeof(key); idx++) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
-      key.at(idx) = addr.sin6.sin6_addr.s6_addr[idx];
-    }
-
-    auto maps = d_maps.lock();
-    auto& map = maps->d_v6;
-    res = bpf_delete_elem(map.d_fd.getHandle(), &key);
-    if (res == 0) {
-      --map.d_count;
-    }
-  }
-
-  if (res != 0) {
-    throw std::runtime_error("Error removing blocked address " + addr.toString() + ": " + stringerror());
+  else {
+    throw std::runtime_error("Error removing blocked address " + addr.toString() + ": " + res.error());
   }
 }
 
 void BPFFilter::addRangeRule(const Netmask& addr, bool force, BPFFilter::MatchAction action)
 {
   CounterAndActionValue value;
-
-  int res = 0;
+  const void* key = nullptr;
+  CIDR4 v4key{};
+  CIDR6 v6key{};
   if (addr.isIPv4()) {
-    CIDR4 key(addr);
-    auto maps = d_maps.lock();
-    auto& map = maps->d_cidr4;
-    if (map.d_fd.getHandle() == -1) {
-      throw std::runtime_error("Trying to use an unsupported map type, likely adding a range to a legacy eBPF program");
-    }
-    if (map.d_count >= map.d_config.d_maxItems) {
-      throw std::runtime_error("Table full when trying to add this rule: " + addr.toString());
-    }
-
-    bool entryExisted = false;
-    res = bpf_lookup_elem(map.d_fd.getHandle(), &key, &value);
-    if (((res != -1 && value.action == action) || (res == -1 && action == BPFFilter::MatchAction::Pass)) && !force) {
-      throw std::runtime_error("Trying to add a useless rule: " + addr.toString());
-    }
-    if (res != -1) {
-      entryExisted = true;
-    }
-
-    value.counter = 0;
-    value.action = action;
-
-    res = bpf_update_elem(map.d_fd.getHandle(), &key, &value, force ? BPF_ANY : BPF_NOEXIST);
-    if (res == 0 && !entryExisted) {
-      ++map.d_count;
-    }
+    v4key = CIDR4(addr);
+    key = &v4key;
   }
   else if (addr.isIPv6()) {
-    CIDR6 key(addr);
-
-    auto maps = d_maps.lock();
-    auto& map = maps->d_cidr6;
-    if (map.d_fd.getHandle() == -1) {
-      throw std::runtime_error("Trying to use an unsupported map type, likely adding a range to a legacy eBPF program");
-    }
-    if (map.d_count >= map.d_config.d_maxItems) {
-      throw std::runtime_error("Table full when trying to add this rule: " + addr.toString());
-    }
-
-    bool entryExisted = false;
-    res = bpf_lookup_elem(map.d_fd.getHandle(), &key, &value);
-    if (((res != -1 && value.action == action) || (res == -1 && action == BPFFilter::MatchAction::Pass)) && !force) {
-      throw std::runtime_error("Trying to add a useless rule: " + addr.toString());
-    }
-    if (res != -1) {
-      entryExisted = true;
-    }
-
-    value.counter = 0;
-    value.action = action;
-
-    res = bpf_update_elem(map.d_fd.getHandle(), &key, &value, BPF_NOEXIST);
-    if (res == 0 && !entryExisted) {
-      map.d_count++;
-    }
+    v6key = CIDR6(addr);
+    key = &v6key;
+  }
+  else {
+    throw std::runtime_error("Trying to add a range BPF block for an unsupported address family");
+  }
+  auto maps = d_maps.lock();
+  auto& map = addr.isIPv4() ? maps->d_cidr4 : maps->d_cidr6;
+  if (map.d_fd.getHandle() == -1) {
+    throw std::runtime_error("Trying to use an unsupported map type, likely adding a range to a legacy eBPF program");
+  }
+  if (map.d_count >= map.d_config.d_maxItems) {
+    throw std::runtime_error("Table full when trying to add this rule: " + addr.toString());
   }
 
-  if (res != 0) {
-    throw std::runtime_error("Error adding this rule: " + addr.toString() + ": " + stringerror());
+  auto res = dnsdist::bpf::lookupMapEntry(map.d_fd, key, &value);
+  if (!res.has_value()) {
+    throw std::runtime_error("Error lookup up range " + addr.toString() + " in BPF map: " + res.error());
+  }
+  bool entryExisted = res.value();
+  if (((entryExisted && value.action == action) || (!entryExisted && action == BPFFilter::MatchAction::Pass)) && !force) {
+    throw std::runtime_error("Trying to add a useless rule: " + addr.toString());
+  }
+
+  value.counter = 0;
+  value.action = action;
+
+  auto updateResult = dnsdist::bpf::updateMapEntry(map.d_fd, key, &value, force ? dnsdist::bpf::MapUpdateOptions::CreateOrUpdate : dnsdist::bpf::MapUpdateOptions::CreateOnly);
+  if (updateResult.has_value() && updateResult.value() && !entryExisted) {
+    ++map.d_count;
+  }
+  else if (!updateResult.has_value()) {
+    throw std::runtime_error("Error adding a range rule for " + addr.toString() + ": " + updateResult.error());
   }
 }
 
 void BPFFilter::rmRangeRule(const Netmask& addr)
 {
-  int res = 0;
   CounterAndActionValue value;
   value.counter = 0;
   value.action = MatchAction::Pass;
+  const void* key = nullptr;
+  CIDR4 v4key{};
+  CIDR6 v6key{};
   if (addr.isIPv4()) {
-    CIDR4 key(addr);
-    auto maps = d_maps.lock();
-    auto& map = maps->d_cidr4;
-    if (map.d_fd.getHandle() == -1) {
-      throw std::runtime_error("Trying to use an unsupported map type, likely adding a range to a legacy eBPF program");
-    }
-    res = bpf_delete_elem(map.d_fd.getHandle(), &key);
-    if (res == 0) {
-      --map.d_count;
-    }
-    else {
-      throw std::runtime_error("Cannot remove '" + addr.toString() + "': No such rule");
-    }
+    v4key = CIDR4(addr);
+    key = &v4key;
   }
   else if (addr.isIPv6()) {
-    CIDR6 key(addr);
-
-    auto maps = d_maps.lock();
-    auto& map = maps->d_cidr6;
-    if (map.d_fd.getHandle() == -1) {
-      throw std::runtime_error("Trying to use an unsupported map type, likely adding a range to a legacy eBPF program");
-    }
-    res = bpf_delete_elem(map.d_fd.getHandle(), &key);
-    if (res == 0) {
+    v6key = CIDR6(addr);
+    key = &v6key;
+  }
+  else {
+    throw std::runtime_error("Trying to remove a range BPF block for an unsupported address family");
+  }
+  auto maps = d_maps.lock();
+  auto& map = addr.isIPv4() ? maps->d_cidr4 : maps->d_cidr6;
+  auto res = dnsdist::bpf::deleteMapEntry(map.d_fd, key);
+  if (res.has_value()) {
+    if (res.value()) {
       --map.d_count;
     }
-    else {
-      throw std::runtime_error("Cannot remove '" + addr.toString() + "': No such rule");
-    }
   }
-
-  if (res != 0) {
-    throw std::runtime_error("Error removing this rule: " + addr.toString() + ": " + stringerror());
+  else {
+    throw std::runtime_error("Error removing range rule " + addr.toString() + ": " + res.error());
   }
 }
 
@@ -574,17 +527,16 @@ void BPFFilter::block(const DNSName& qname, BPFFilter::MatchAction action, uint1
       throw std::runtime_error("Table full when trying to block " + qname.toLogString());
     }
 
-    int res = bpf_lookup_elem(map.d_fd.getHandle(), &key, value);
-    if (res != -1) {
+    auto res = dnsdist::bpf::lookupMapEntry(map.d_fd, &key, value);
+    if (res.has_value() && res.value()) {
       throw std::runtime_error("Trying to block an already blocked qname: " + qname.toLogString());
     }
-    res = bpf_update_elem(map.d_fd.getHandle(), &key, value, BPF_NOEXIST);
-    if (res == 0) {
+    res = dnsdist::bpf::updateMapEntry(map.d_fd, &key, value, dnsdist::bpf::MapUpdateOptions::CreateOnly);
+    if (res.has_value() && res.value()) {
       ++map.d_count;
     }
-
-    if (res != 0) {
-      throw std::runtime_error("Error adding blocked qname " + qname.toLogString() + ": " + stringerror());
+    else if (!res.has_value()) {
+      throw std::runtime_error("Error adding blocked qname " + qname.toLogString() + ": " + res.error());
     }
   }
 }
@@ -604,12 +556,14 @@ void BPFFilter::unblock(const DNSName& qname, uint16_t qtype)
   {
     auto maps = d_maps.lock();
     auto& map = maps->d_qnames;
-    int res = bpf_delete_elem(map.d_fd.getHandle(), &key);
-    if (res == 0) {
-      --map.d_count;
+    auto res = dnsdist::bpf::deleteMapEntry(map.d_fd, &key);
+    if (res.has_value()) {
+      if (res.value()) {
+        --map.d_count;
+      }
     }
     else {
-      throw std::runtime_error("Error removing qname address " + qname.toLogString() + ": " + stringerror());
+      throw std::runtime_error("Error removing qname: " + qname.toString() + ": " + res.error());
     }
   }
 }
@@ -627,47 +581,42 @@ std::vector<std::pair<ComboAddress, uint64_t>> BPFFilter::getAddrStats()
   v4Addr.sin_family = AF_INET;
 
   uint32_t v4Key = 0;
-  uint32_t nextV4Key{};
   CounterAndActionValue value{};
 
   std::array<uint8_t, 16> v6Key{};
-  std::array<uint8_t, 16> nextV6Key{};
   sockaddr_in6 v6Addr{};
   memset(&v6Addr, 0, sizeof(v6Addr));
   v6Addr.sin6_family = AF_INET6;
 
   static_assert(sizeof(v6Addr.sin6_addr.s6_addr) == v6Key.size(), "POSIX mandates s6_addr to be an array of 16 uint8_t");
-  memset(&v6Key, 0, sizeof(v6Key));
 
   auto maps = d_maps.lock();
 
   {
     auto& map = maps->d_v4;
-    int res = bpf_get_next_key(map.d_fd.getHandle(), nullptr, &nextV4Key);
-
-    while (res == 0) {
-      v4Key = nextV4Key;
-      if (bpf_lookup_elem(map.d_fd.getHandle(), &v4Key, &value) == 0) {
+    auto res = dnsdist::bpf::getNextMapKey(map.d_fd, nullptr, &v4Key);
+    while (res) {
+      auto found = dnsdist::bpf::lookupMapEntry(map.d_fd, &v4Key, &value);
+      if (found.has_value() && found.value()) {
         v4Addr.sin_addr.s_addr = ntohl(v4Key);
         result.emplace_back(ComboAddress(&v4Addr), value.counter);
       }
 
-      res = bpf_get_next_key(map.d_fd.getHandle(), &v4Key, &nextV4Key);
+      res = dnsdist::bpf::getNextMapKey(map.d_fd, &v4Key, &v4Key);
     }
   }
 
   {
     auto& map = maps->d_v6;
-    int res = bpf_get_next_key(map.d_fd.getHandle(), nullptr, nextV6Key.data());
-
-    while (res == 0) {
-      if (bpf_lookup_elem(map.d_fd.getHandle(), nextV6Key.data(), &value) == 0) {
-        memcpy(&v6Addr.sin6_addr.s6_addr, nextV6Key.data(), nextV6Key.size());
-
+    auto res = dnsdist::bpf::getNextMapKey(map.d_fd, nullptr, v6Key.data());
+    while (res) {
+      auto found = dnsdist::bpf::lookupMapEntry(map.d_fd, &v6Key, &value);
+      if (found.has_value() && found.value()) {
+        memcpy(&v6Addr.sin6_addr.s6_addr, v6Key.data(), v6Key.size());
         result.emplace_back(ComboAddress(&v6Addr), value.counter);
       }
 
-      res = bpf_get_next_key(map.d_fd.getHandle(), nextV6Key.data(), nextV6Key.data());
+      res = dnsdist::bpf::getNextMapKey(map.d_fd, v6Key.data(), v6Key.data());
     }
   }
 
@@ -694,27 +643,29 @@ std::vector<std::pair<Netmask, CounterAndActionValue>> BPFFilter::getRangeRule()
   result.reserve(maps->d_cidr4.d_count + maps->d_cidr6.d_count);
   {
     auto& map = maps->d_cidr4;
-    int res = bpf_get_next_key(map.d_fd.getHandle(), nullptr, &cidr4);
-    while (res == 0) {
-      if (bpf_lookup_elem(map.d_fd.getHandle(), &cidr4, &value) == 0) {
+    auto res = dnsdist::bpf::getNextMapKey(map.d_fd, nullptr, &cidr4);
+    while (res) {
+      auto found = dnsdist::bpf::lookupMapEntry(map.d_fd, &cidr4, &value);
+      if (found.has_value() && found.value()) {
         v4Addr.sin_addr.s_addr = cidr4.addr.s_addr;
         result.emplace_back(Netmask(&v4Addr, cidr4.cidr), value);
       }
 
-      res = bpf_get_next_key(map.d_fd.getHandle(), &cidr4, &cidr4);
+      res = dnsdist::bpf::getNextMapKey(map.d_fd, &cidr4, &cidr4);
     }
   }
 
   {
     auto& map = maps->d_cidr6;
-    int res = bpf_get_next_key(map.d_fd.getHandle(), nullptr, &cidr6);
-    while (res == 0) {
-      if (bpf_lookup_elem(map.d_fd.getHandle(), &cidr6, &value) == 0) {
+    auto res = dnsdist::bpf::getNextMapKey(map.d_fd, nullptr, &cidr6);
+    while (res) {
+      auto found = dnsdist::bpf::lookupMapEntry(map.d_fd, &cidr6, &value);
+      if (found.has_value() && found.value()) {
         v6Addr.sin6_addr = cidr6.addr;
         result.emplace_back(Netmask(&v6Addr, cidr6.cidr), value);
       }
 
-      res = bpf_get_next_key(map.d_fd.getHandle(), &cidr6, &cidr6);
+      res = dnsdist::bpf::getNextMapKey(map.d_fd, &cidr6, &cidr6);
     }
   }
   return result;
@@ -731,16 +682,16 @@ std::vector<std::tuple<DNSName, uint16_t, uint64_t>> BPFFilter::getQNameStats()
     auto maps = d_maps.lock();
     auto& map = maps->d_qnames;
     result.reserve(map.d_count);
-    int res = bpf_get_next_key(map.d_fd.getHandle(), nullptr, &nextKey);
-
-    while (res == 0) {
-      if (bpf_lookup_elem(map.d_fd.getHandle(), &nextKey, &value) == 0) {
+    auto res = dnsdist::bpf::getNextMapKey(map.d_fd, nullptr, &nextKey);
+    while (res) {
+      auto found = dnsdist::bpf::lookupMapEntry(map.d_fd, &nextKey, &value);
+      if (found.has_value() && found.value()) {
         nextKey.qname[sizeof(nextKey.qname) - 1] = '\0';
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         result.emplace_back(DNSName(reinterpret_cast<const char*>(nextKey.qname), sizeof(nextKey.qname), 0, false), value.qtype, value.counter);
       }
 
-      res = bpf_get_next_key(map.d_fd.getHandle(), &nextKey, &nextKey);
+      res = dnsdist::bpf::getNextMapKey(map.d_fd, &nextKey, &nextKey);
     }
   }
   else {
@@ -751,16 +702,16 @@ std::vector<std::tuple<DNSName, uint16_t, uint64_t>> BPFFilter::getQNameStats()
     auto maps = d_maps.lock();
     auto& map = maps->d_qnames;
     result.reserve(map.d_count);
-    int res = bpf_get_next_key(map.d_fd.getHandle(), nullptr, &nextKey);
-
-    while (res == 0) {
-      if (bpf_lookup_elem(map.d_fd.getHandle(), &nextKey, &value) == 0) {
+    auto res = dnsdist::bpf::getNextMapKey(map.d_fd, nullptr, &nextKey);
+    while (res) {
+      auto found = dnsdist::bpf::lookupMapEntry(map.d_fd, &nextKey, &value);
+      if (found.has_value() && found.value()) {
         nextKey.qname[sizeof(nextKey.qname) - 1] = '\0';
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         result.emplace_back(DNSName(reinterpret_cast<const char*>(nextKey.qname), sizeof(nextKey.qname), 0, false), nextKey.qtype, value.counter);
       }
 
-      res = bpf_get_next_key(map.d_fd.getHandle(), &nextKey, &nextKey);
+      res = dnsdist::bpf::getNextMapKey(map.d_fd, &nextKey, &nextKey);
     }
   }
 
@@ -771,33 +722,24 @@ uint64_t BPFFilter::getHits(const ComboAddress& requestor)
 {
   CounterAndActionValue counter;
 
-  if (requestor.isIPv4()) {
-    uint32_t key = htonl(requestor.sin4.sin_addr.s_addr);
-
-    auto maps = d_maps.lock();
-    auto& map = maps->d_v4;
-    int res = bpf_lookup_elem(map.d_fd.getHandle(), &key, &counter);
-    if (res == 0) {
-      return counter.counter;
-    }
-  }
-  else if (requestor.isIPv6()) {
-    std::array<uint8_t,16> key{};
-    static_assert(sizeof(requestor.sin6.sin6_addr.s6_addr) == sizeof(key), "POSIX mandates s6_addr to be an array of 16 uint8_t");
-    for (size_t idx = 0; idx < sizeof(key); idx++) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
-      key.at(idx) = requestor.sin6.sin6_addr.s6_addr[idx];
-    }
-
-    auto maps = d_maps.lock();
-    auto& map = maps->d_v6;
-    int res = bpf_lookup_elem(map.d_fd.getHandle(), &key, &counter);
-    if (res == 0) {
-      return counter.counter;
-    }
+  const void* key = nullptr;
+  uint32_t v4key{};
+  std::array<uint8_t, 16> v6key{};
+  if (!fillMapKey(requestor, v4key, v6key, &key)) {
+    throw std::runtime_error("Trying to get block hits for an unsupported address family");
   }
 
-  return 0;
+  auto maps = d_maps.lock();
+  auto& map = requestor.isIPv4() ? maps->d_v4 : maps->d_v6;
+  auto found = dnsdist::bpf::lookupMapEntry(map.d_fd, key, &counter);
+  if (found.has_value() && found.value()) {
+    return counter.counter;
+  }
+  if (!found.has_value()) {
+    throw std::runtime_error("Error trying to get the block hits for requestor " + requestor.toStringWithPort() + ": " + found.error());
+  }
+
+  return 0U;
 }
 
 #else

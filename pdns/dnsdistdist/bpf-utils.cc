@@ -200,7 +200,7 @@ pdns::expected<FDWrapper, std::string> createMap(MapType type, size_t keySize, s
     return pdns::unexpected<std::string>("Error creating a BPF map of size " + std::to_string(maxEntries) + ": " + stringerror());
   }
 
-  if (path.has_value() && bpf_pin_map(desc.getHandle(), path.value()) != 0) {
+  if (path.has_value() && !path.value().empty() && bpf_pin_map(desc.getHandle(), path.value()) != 0) {
     return pdns::unexpected<std::string>("Unable to pin map to path '" + path.value() + "': " + stringerror());
   }
 
@@ -263,6 +263,19 @@ bool getNextMapKey(const FDWrapper& desc, const void* key, void* nextKey)
   return true;
 }
 
+[[nodiscard]] pdns::expected<bool, std::string> deleteMapEntry(const FDWrapper& desc, const void* key)
+{
+  auto res = bpf_delete_elem(desc.getHandle(), key);
+  if (res == -1) {
+    auto savederrno = errno;
+    if (errno == ENOENT) {
+      return false;
+    }
+    return pdns::unexpected<std::string>(stringerror(savederrno));
+  }
+  return true;
+}
+
 [[nodiscard]] static pdns::expected<bpf_prog_type, std::string> convertProgType(ProgramType type)
 {
   switch (type) {
@@ -282,7 +295,8 @@ pdns::expected<FDWrapper, std::string> loadProgram(ProgramType type, const void*
   }
 
   auto descriptor = FDWrapper(bpf_prog_load(programType.value(),
-                                            content,
+                                            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+                                            reinterpret_cast<const bpf_insn*>(content),
                                             contentSize,
                                             "GPL",
                                             0));

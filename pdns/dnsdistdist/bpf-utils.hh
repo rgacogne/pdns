@@ -37,7 +37,7 @@ enum class MapType : uint8_t
   Xsk,
 };
 
-pdns::expected<FDWrapper, std::string> createMap(MapType type, size_t keySize, size_t valueSize, size_t maxEntries, bool prealloc, std::optional<std::string> path = std::nullopt);
+pdns::expected<FDWrapper, std::string> createMap(MapType type, size_t keySize, size_t valueSize, size_t maxEntries, bool prealloc = true, std::optional<std::string> path = std::nullopt);
 pdns::expected<FDWrapper, std::string> createPinnedMapIfNotExists(MapType type, const std::string& path, size_t keySize, size_t valueSize, size_t maxEntries, bool prealloc);
 
 [[nodiscard]] bool getNextMapKey(const FDWrapper& desc, const void* key, void* nextKey);
@@ -51,6 +51,7 @@ enum class MapUpdateOptions : uint8_t
 
 [[nodiscard]] pdns::expected<bool, std::string> updateMapEntry(const FDWrapper& desc, const void* key, const void* value, MapUpdateOptions options);
 [[nodiscard]] pdns::expected<bool, std::string> lookupMapEntry(const FDWrapper& desc, const void* key, void* value);
+[[nodiscard]] pdns::expected<bool, std::string> deleteMapEntry(const FDWrapper& desc, const void* key);
 
 enum class ProgramType : uint8_t
 {
