@@ -3,6 +3,113 @@ Changelog
 
 .. changelog::
 
+  :version: 2.1.5
+  :released: TBD
+
+  .. change::
+    :tags: Bug Fixes, DNS over QUIC
+    :pullreq: 18440
+
+    Fix handling of DoQ queries with a separate, empty FIN frame (Failforce)
+
+  .. change::
+    :tags: Bug Fixes, Webserver
+    :pullreq: 18454
+
+    Fix a regression that could cause some valid queries to be rejected
+
+  .. change::
+    :tags: Bug Fixes
+    :pullreq: 18460
+
+    Handle exceptions thrown while reconnecting backend's sockets
+
+  .. change::
+    :tags: Bug Fixes, Webserver
+    :pullreq: 18461
+
+    Fix misaligned entries in the dashboard (adbval52)
+
+  .. change::
+    :tags: Bug Fixes, YAML, DNS over HTTP3
+    :pullreq: 18505
+
+    Fix "max number of concurrent connections" from YAML not being applied to DoH3
+
+  .. change::
+    :tags: DNS over QUIC, DNS over HTTP3
+    :pullreq: 18521, 18584
+
+    Update Quiche to 0.30.2 in our packages
+
+  .. change::
+    :tags: Bug Fixes, DNS over HTTPS
+    :pullreq: 18523
+
+    Fix a race when a DoH responses map is updated at runtime (Babak Farrokhi from Quad9)
+
+  .. change::
+    :tags: Bug Fixes, DNS over TLS, DNS over HTTPS
+    :pullreq: 18524
+
+    Fix use-after-free with keyLogFile in multi SNI context
+
+  .. change::
+    :tags: Bug Fixes, DNS over QUIC
+    :pullreq: 18577
+
+    Properly resize the egress QUIC buffer in the loop
+
+  .. change::
+    :tags: Bug Fixes, DNS over HTTP3
+    :pullreq: 18578
+
+    Fix handling of delayed DNS over HTTP/3 FIN frame
+
+  .. change::
+    :tags: Bug Fixes, DNS over QUIC, DNS over HTTP3
+    :pullreq: 18579
+
+    Try to send pending QUIC data right after processing stalled responses
+
+  .. change::
+    :tags: Bug Fixes, DNS over QUIC, DNS over HTTP3
+    :pullreq: 18580
+
+    Fix handling of stalled responses on congested streams
+
+  .. change::
+    :tags: Bug Fixes, DNSCrypt
+    :pullreq: 18581
+
+    Do not attach BPF filters to DNSCrypt sockets
+
+  .. change::
+    :tags: Bug Fixes, DNSCrypt
+    :pullreq: 18582
+
+    Send the DNSCrypt certificate response over TCP (GoliathLabs)
+
+  .. change::
+    :tags: Bug Fixes
+    :pullreq: 18583
+
+    Properly handle nameless responses in our in-memory ring
+
+  .. change::
+    :tags: Bug Fixes
+    :pullreq: 18592
+
+    Better handling of failure to pass a query to a backend
+
+  .. change::
+    :tags: Bug Fixes, DNS over HTTP3
+    :pullreq: 18593
+
+    Handle HTTP/3 blocked streams
+
+.. changelog::
+
   :version: 2.1.4
   :released: 26th of November 2026
 
