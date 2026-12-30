@@ -3,6 +3,47 @@ Changelog
 
 .. changelog::
 
+  :version: 2.0.13
+  :released: TBD
+
+  .. change::
+    :tags: Bug Fixes, DNS over QUIC
+    :pullreq: 18441
+
+    Fix handling of DoQ queries with a separate, empty FIN frame (Failforce)
+
+  .. change::
+    :tags: Bug Fixes, Webserver
+    :pullreq: 18455
+
+    Fix a regression that could cause some valid HTTP queries to be rejected
+
+  .. change::
+    :tags: Bug Fixes, YAML, DNS over HTTP3
+    :pullreq: 18506
+
+    Fix "max number of concurrent connections" from YAML not being applied to DoH3
+
+  .. change::
+    :tags: DNS over QUIC, DNS over HTTP3
+    :pullreq: 18522, 18586
+
+    Update Quiche to 0.30.2 in our packages
+
+  .. change::
+    :tags: Bug Fixes, DNS over QUIC
+    :pullreq: 18576
+
+    Properly resize the egress QUIC buffer in the loop
+
+  .. change::
+    :tags: Bug Fixes
+    :pullreq: 18585
+
+    Properly handle nameless responses in our in-memory ring
+
+.. changelog::
+
   :version: 2.1.4
   :released: 26th of November 2026
 
